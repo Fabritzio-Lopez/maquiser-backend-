@@ -7,6 +7,7 @@ import random
 import models
 import schemas
 import slack_service
+import intelligent_alerts
 from database import get_db
 
 app = FastAPI(
@@ -668,4 +669,63 @@ def test_slack_webhook():
         "success": success,
         "configured": is_conf,
         "message": "¡Mensaje de prueba enviado exitosamente a Slack!" if is_conf else "Mensaje registrado en consola (Webhook no configurado con URL externa)."
+    }
+
+
+# ==============================================================================
+# 8. SISTEMA INTELIGENTE DE ALERTAS (INFERENCIA DIFUSA + PREDICCIÓN MRP)
+# ==============================================================================
+@app.get("/api/v1/alerts/intelligent", tags=["Sistema Inteligente (AI-DSS)"])
+def get_intelligent_alerts(db: Session = Depends(get_db)):
+    """
+    Ejecuta el motor de inferencia basado en reglas difusas y forward chaining
+    cruzando inventario de insumos, órdenes de producción activas y pedidos de venta.
+    """
+    insumos = list_inventory(db)
+    prod_orders = list_production(db)
+    sales_orders = list_sales(db)
+    return intelligent_alerts.run_intelligent_inference(
+        insumos=insumos,
+        production_orders=prod_orders,
+        sales_orders=sales_orders,
+    )
+
+
+@app.post("/api/v1/alerts/simulate", tags=["Sistema Inteligente (AI-DSS)"])
+def simulate_intelligent_alerts(sim: schemas.IntelligentSimulationRequest, db: Session = Depends(get_db)):
+    """
+    Simulador What-If: evalúa el impacto de aceptar un nuevo lote de producción
+    sobre el consumo proyectado de telas e insumos y recalcula las alertas críticas.
+    """
+    insumos = list_inventory(db)
+    prod_orders = list_production(db)
+    sales_orders = list_sales(db)
+    return intelligent_alerts.run_intelligent_inference(
+        insumos=insumos,
+        production_orders=prod_orders,
+        sales_orders=sales_orders,
+        simulated_order=sim.model_dump(),
+    )
+
+
+@app.post("/api/v1/alerts/notify-slack", tags=["Sistema Inteligente (AI-DSS)"])
+def dispatch_intelligent_alerts_to_slack(db: Session = Depends(get_db)):
+    """
+    Envía un resumen ejecutivo de las alertas inteligentes inferidas al canal de Slack.
+    """
+    report = get_intelligent_alerts(db)
+    success = slack_service.notify_slack_intelligent_report(
+        health_index=report["metrics"]["plant_health_index"],
+        alerts=report["alerts"],
+    )
+    is_conf = slack_service.is_slack_configured()
+    return {
+        "success": success,
+        "configured": is_conf,
+        "alerts_sent": len(report["alerts"]),
+        "message": (
+            f"Diagnóstico inteligente ({len(report['alerts'])} alertas) enviado a Slack."
+            if is_conf
+            else f"Diagnóstico inteligente generado ({len(report['alerts'])} alertas registradas en consola)."
+        ),
     }

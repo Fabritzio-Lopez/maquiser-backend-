@@ -198,3 +198,13 @@ class SlackStatusResponse(BaseModel):
     channel: Optional[str] = "#notificaciones-maquiser"
     events: List[str] = []
 
+
+# ==============================================================================
+# ESQUEMAS: MOTOR DE ALERTAS INTELIGENTES (SISTEMAS INTELIGENTES)
+# ==============================================================================
+class IntelligentSimulationRequest(BaseModel):
+    product_name: str
+    quantity: int = 100
+    partner_name: Optional[str] = "Simulación de Pedido"
+
+

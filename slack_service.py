@@ -120,3 +120,18 @@ def notify_slack_test_ping():
         f"• *Estado:* Operativo y listo para recibir alertas en tiempo real."
     )
     return send_slack_message(text)
+
+def notify_slack_intelligent_report(health_index: float, alerts: list) -> bool:
+    """Envía un reporte inteligente generado por el Motor de Inferencia Maquiser AI-DSS"""
+    top_lines = []
+    for a in alerts[:4]:
+        icon = "🚨" if a.get("severity") == "CRITICA" else "⚠️" if a.get("severity") == "PREVENTIVA" else "💡"
+        top_lines.append(f"{icon} *{a.get('title')}* (Riesgo: {a.get('score')}%)\n   _{a.get('recommendation')}_")
+    body = "\n".join(top_lines) if top_lines else "✅ Sin riesgos críticos detectados en la planta."
+    text = (
+        f"🧠 *Diagnóstico Inteligente de Planta - Maquiser AI-DSS*\n"
+        f"• *Índice de Salud Operativa:* {health_index}%\n"
+        f"• *Alertas Activas:* {len(alerts)}\n\n"
+        f"{body}"
+    )
+    return send_slack_message(text)
