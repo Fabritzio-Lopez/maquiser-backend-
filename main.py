@@ -643,7 +643,7 @@ def get_slack_status():
 @app.post("/api/v1/slack/webhook", tags=["Integración Slack"])
 def configure_slack_webhook(config: schemas.SlackWebhookConfig):
     """
-    Guarda y valida la URL de Incoming Webhook de Slack en el servidor.
+    Guarda y valida la URL de Incoming Webhook de Slack en Supabase y memoria del servidor.
     """
     url = config.webhook_url.strip()
     if not url.startswith("https://hooks.slack.com/"):
@@ -652,10 +652,16 @@ def configure_slack_webhook(config: schemas.SlackWebhookConfig):
             detail="La URL debe ser un Incoming Webhook válido de Slack (iniciar con https://hooks.slack.com/...)"
         )
     slack_service.set_slack_webhook(url)
+    ping_ok, _, ping_msg = slack_service.notify_slack_test_ping()
     return {
-        "status": "success",
-        "message": "Webhook de Slack configurado correctamente y guardado en variables de entorno.",
-        "configured": True
+        "status": "success" if ping_ok else "warning",
+        "message": (
+            "Webhook guardado en Supabase y verificado: ¡ya llegó un mensaje de confirmación a tu canal de Slack!"
+            if ping_ok
+            else f"Webhook guardado, pero Slack respondió: {ping_msg}"
+        ),
+        "configured": True,
+        "verified": ping_ok
     }
 
 @app.post("/api/v1/slack/test", tags=["Integración Slack"])
@@ -663,12 +669,11 @@ def test_slack_webhook():
     """
     Dispara un mensaje de prueba al canal de Slack para verificar la integración.
     """
-    success = slack_service.notify_slack_test_ping()
-    is_conf = slack_service.is_slack_configured()
+    success, is_conf, detail_msg = slack_service.notify_slack_test_ping()
     return {
         "success": success,
         "configured": is_conf,
-        "message": "¡Mensaje de prueba enviado exitosamente a Slack!" if is_conf else "Mensaje registrado en consola (Webhook no configurado con URL externa)."
+        "message": detail_msg
     }
 
 
@@ -714,18 +719,17 @@ def dispatch_intelligent_alerts_to_slack(db: Session = Depends(get_db)):
     Envía un resumen ejecutivo de las alertas inteligentes inferidas al canal de Slack.
     """
     report = get_intelligent_alerts(db)
-    success = slack_service.notify_slack_intelligent_report(
+    success, is_conf, detail_msg = slack_service.notify_slack_intelligent_report(
         health_index=report["metrics"]["plant_health_index"],
         alerts=report["alerts"],
     )
-    is_conf = slack_service.is_slack_configured()
     return {
         "success": success,
         "configured": is_conf,
         "alerts_sent": len(report["alerts"]),
         "message": (
-            f"Diagnóstico inteligente ({len(report['alerts'])} alertas) enviado a Slack."
-            if is_conf
-            else f"Diagnóstico inteligente generado ({len(report['alerts'])} alertas registradas en consola)."
+            f"Diagnóstico inteligente ({len(report['alerts'])} alertas) enviado exitosamente a tu Slack."
+            if (success and is_conf)
+            else detail_msg
         ),
     }
