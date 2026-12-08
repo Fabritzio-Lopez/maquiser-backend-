@@ -218,6 +218,16 @@ def notify_slack_client_access(client_name: str, institution_name: Optional[str]
     return send_slack_message(msg)
 
 
+def notify_slack_new_supplier(supplier_name: str, city: str, products: Optional[str] = None):
+    prods_line = f"\n• *Suministra:* {products}" if products else ""
+    msg = (
+        f"🚚 *Nuevo Proveedor Textil Registrado en Maquiser SRL*\n"
+        f"• *Proveedor:* {supplier_name}\n"
+        f"• *Ciudad:* {city or 'Bolivia'}{prods_line}"
+    )
+    return send_slack_message(msg)
+
+
 def notify_slack_test_ping() -> Tuple[bool, bool, str]:
     """Prueba real de conexión con Slack devolviendo detalle exacto."""
     msg = (

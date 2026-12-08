@@ -8,11 +8,13 @@ from datetime import datetime, date
 class PartnerBase(BaseModel):
     name: str
     is_company: Optional[bool] = True
-    tipo_cliente: Optional[str] = "colegio"
+    tipo_cliente: Optional[str] = "colegio" # 'colegio', 'empresa_industrial', 'proveedor', 'particular'
     email: Optional[str] = None
     phone: Optional[str] = None
     nit_ci: Optional[str] = None
     ciudad: Optional[str] = "Cochabamba"
+    street: Optional[str] = None
+    productos_ofertados: Optional[str] = None
 
 class PartnerCreate(PartnerBase):
     pass

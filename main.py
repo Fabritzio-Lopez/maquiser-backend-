@@ -449,67 +449,107 @@ def create_product(product: schemas.ProductCreate, db: Session = Depends(get_db)
 
 
 # ==============================================================================
-# 2. CLIENTES, COLEGIOS Y EMPRESAS ('res_partner' de Supabase)
+# 2. CLIENTES, COLEGIOS, EMPRESAS Y PROVEEDORES ('res_partner' de Supabase)
 # ==============================================================================
+def _partner_to_dict(p) -> dict:
+    if p.es_proveedor_textil:
+        tipo = "proveedor"
+    elif p.es_cliente_uniformes:
+        tipo = "colegio"
+    else:
+        tipo = "empresa_industrial"
+    return {
+        "id": p.id,
+        "name": p.name,
+        "tipo_cliente": tipo,
+        "es_proveedor_textil": bool(p.es_proveedor_textil),
+        "es_cliente_uniformes": bool(p.es_cliente_uniformes),
+        "ciudad": p.city or "La Paz / Cochabamba",
+        "street": p.street or "",
+        "phone": p.phone or "+591 7XXXXXXX",
+        "email": p.email or "contacto@institucion.bo",
+        "nit_ci": p.numero_documento or "S/N",
+        "productos_ofertados": p.empresa_asociada or ""
+    }
+
 @app.get("/api/v1/partners", tags=["Clientes & Instituciones"])
 def list_partners(db: Session = Depends(get_db)):
     """
-    Lee directamente desde la tabla 'res_partner' oficial de Supabase.
+    Lee clientes, instituciones y proveedores directamente desde la tabla 'res_partner' de Supabase.
     """
     try:
         partners = db.query(models.Partner).order_by(models.Partner.id.desc()).all()
         if partners:
-            return [
-                {
-                    "id": p.id,
-                    "name": p.name,
-                    "tipo_cliente": "colegio" if p.es_cliente_uniformes else "empresa_industrial",
-                    "ciudad": p.city or "La Paz / Cochabamba",
-                    "phone": p.phone or "+591 7XXXXXXX",
-                    "email": p.email or "contacto@institucion.bo",
-                    "nit_ci": p.numero_documento or "1029384756"
-                }
-                for p in partners
-            ]
+            return [_partner_to_dict(p) for p in partners]
     except Exception as e:
         logger.warning(f"Error consultando res_partner: {e}")
 
     return [
-        {"id": 1, "name": "Colegio San Ignacio", "tipo_cliente": "colegio", "ciudad": "La Paz", "phone": "+591 76543210", "email": "contacto@sanignacio.edu.bo", "nit_ci": "1029384756"},
-        {"id": 2, "name": "Constructora Andina", "tipo_cliente": "empresa_industrial", "ciudad": "El Alto", "phone": "+591 71234567", "email": "compras@andina.bo", "nit_ci": "2039485761"},
-        {"id": 3, "name": "Importadora Textil El Cóndor", "tipo_cliente": "empresa_industrial", "ciudad": "La Paz", "phone": "+591 2 2841234", "email": "ventas@elcondor.bo", "nit_ci": "3049586712"}
+        {"id": 1, "name": "Colegio San Ignacio", "tipo_cliente": "colegio", "ciudad": "La Paz", "phone": "+591 76543210", "email": "contacto@sanignacio.edu.bo", "nit_ci": "1029384756", "productos_ofertados": ""},
+        {"id": 2, "name": "Constructora Andina", "tipo_cliente": "empresa_industrial", "ciudad": "El Alto", "phone": "+591 71234567", "email": "compras@andina.bo", "nit_ci": "2039485761", "productos_ofertados": ""},
+        {"id": 3, "name": "Importadora Textil El Cóndor", "tipo_cliente": "proveedor", "ciudad": "La Paz", "phone": "+591 2 2841234", "email": "ventas@elcondor.bo", "nit_ci": "3049586712", "productos_ofertados": "Telas Drill, Popelina y Cierres"}
     ]
 
 @app.post("/api/v1/partners", status_code=status.HTTP_201_CREATED, tags=["Clientes & Instituciones"])
 def create_partner(partner: schemas.PartnerCreate, db: Session = Depends(get_db)):
     try:
         doc_val = (partner.nit_ci or "").strip() or None
+        is_supplier = (partner.tipo_cliente == "proveedor")
+        is_school = (partner.tipo_cliente == "colegio")
         nuevo = models.Partner(
-            name=partner.name,
+            name=partner.name.strip(),
             city=partner.ciudad,
+            street=(partner.street or "").strip() or None,
             phone=partner.phone,
             email=partner.email,
+            empresa_asociada=(partner.productos_ofertados or "").strip() or None,
             tipo_documento="nit" if doc_val else None,
             numero_documento=doc_val,
-            es_cliente_uniformes=(partner.tipo_cliente == "colegio"),
+            es_cliente_uniformes=is_school,
+            es_proveedor_textil=is_supplier,
             active=True
         )
         db.add(nuevo)
         db.commit()
         db.refresh(nuevo)
-        return {
-            "id": nuevo.id,
-            "name": nuevo.name,
-            "tipo_cliente": partner.tipo_cliente,
-            "ciudad": nuevo.city,
-            "phone": nuevo.phone,
-            "email": nuevo.email,
-            "nit_ci": nuevo.numero_documento,
-        }
+        if is_supplier:
+            slack_service.notify_slack_new_supplier(
+                supplier_name=nuevo.name,
+                city=nuevo.city or "Bolivia",
+                products=nuevo.empresa_asociada
+            )
+        return _partner_to_dict(nuevo)
     except Exception as e:
         db.rollback()
-        logger.error(f"Error guardando cliente en Supabase: {e}")
-        raise HTTPException(status_code=500, detail=f"Error al guardar cliente en Supabase: {e}")
+        logger.error(f"Error guardando cliente/proveedor en Supabase: {e}")
+        raise HTTPException(status_code=500, detail=f"Error al guardar registro en Supabase: {e}")
+
+
+@app.get("/api/v1/suppliers", tags=["Proveedores Textiles"])
+def list_suppliers(db: Session = Depends(get_db)):
+    """
+    Lista exclusivamente los proveedores textiles (es_proveedor_textil = TRUE) en Supabase.
+    """
+    try:
+        suppliers = (
+            db.query(models.Partner)
+            .filter(models.Partner.es_proveedor_textil == True)
+            .order_by(models.Partner.id.desc())
+            .all()
+        )
+        return [_partner_to_dict(s) for s in suppliers]
+    except Exception as e:
+        logger.warning(f"Error consultando proveedores en res_partner: {e}")
+        return []
+
+
+@app.post("/api/v1/suppliers", status_code=status.HTTP_201_CREATED, tags=["Proveedores Textiles"])
+def create_supplier(supplier: schemas.PartnerCreate, db: Session = Depends(get_db)):
+    """
+    Registra un nuevo proveedor de telas o avíos en 'res_partner' de Supabase.
+    """
+    supplier.tipo_cliente = "proveedor"
+    return create_partner(supplier, db)
 
 
 # ==============================================================================
