@@ -39,6 +39,8 @@ class ProductTemplate(Base):
     color_index = Column(Integer, nullable=True)
     list_price = Column(Float, nullable=False, default=0.0)
     standard_price = Column(Float, nullable=False, default=0.0)
+    stock = Column(Integer, default=100)
+    image_url = Column(Text, nullable=True)
     sale_ok = Column(Boolean, default=True)
     purchase_ok = Column(Boolean, default=True)
     active = Column(Boolean, default=True)
@@ -68,6 +70,8 @@ class Insumo(Base):
     stock = Column(Float, nullable=False, default=0.0)
     stock_minimo = Column(Float, nullable=False, default=10.0)
     unidad_medida = Column(String(30), nullable=False, default="metros")
+    category = Column(String(50), nullable=True, default="tela_rollo")
+    location = Column(String(150), nullable=True, default="Almacén Central de Telas - Planta Baja")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -79,9 +83,11 @@ class SalesOrder(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     partner_id = Column(Integer, nullable=False)
+    partner_name = Column(String(255), nullable=True)
     state = Column(String(20), default="confirmed") # 'draft', 'cotizacion', 'confirmed', 'in_production', 'done', 'cancelled'
     date_order = Column(DateTime(timezone=True), server_default=func.now())
     total = Column(Float, nullable=False, default=0.0)
+    notes = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -94,9 +100,13 @@ class OrdenProduccion(Base):
     id = Column(Integer, primary_key=True, index=True)
     sales_order_id = Column(Integer, nullable=True)
     product_tmpl_id = Column(Integer, nullable=False)
+    product_name = Column(String(255), nullable=True)
+    partner_name = Column(String(255), nullable=True)
     cantidad_total = Column(Integer, nullable=False, default=1)
     fecha_inicio = Column(Date, server_default=func.current_date())
     fecha_fin = Column(Date, nullable=True)
     prioridad = Column(String(15), default="Media") # 'Urgente', 'Media', 'Baja'
     estado = Column(String(20), default="EnProceso") # 'Pendiente', 'EnProceso', 'Terminado', 'Cancelado'
+    kanban_stage = Column(String(50), nullable=True, default="corte") # 'corte', 'confeccion', 'bordado', 'control_calidad', 'terminado'
+    responsible = Column(String(150), nullable=True, default="Taller Central Maquiser")
     created_at = Column(DateTime(timezone=True), server_default=func.now())

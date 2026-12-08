@@ -109,9 +109,10 @@ class ProductionOrderBase(BaseModel):
 
 class ProductionOrderCreate(BaseModel):
     product_name: str
-    partner_name: Optional[str] = None
+    partner_name: Optional[str] = "Cliente Particular / Stock"
     quantity: int = 1
     state: Optional[str] = "corte"
+    responsible: Optional[str] = "Taller de Corte Central"
 
 class ProductionOrderStatusUpdate(BaseModel):
     state: str
