@@ -155,6 +155,13 @@ class LoginRequest(BaseModel):
     username: str
     password: str
 
+class ClientLoginRequest(BaseModel):
+    client_name: str
+    client_type: Optional[str] = "independiente" # 'independiente' | 'institucion'
+    institution_name: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+
 class UserProfile(BaseModel):
     id: int
     username: str
@@ -163,10 +170,12 @@ class UserProfile(BaseModel):
     role: str
     role_name: str
     title: str
+    institution: Optional[str] = None
     avatar_color: str
     allowed_tabs: List[str]
     can_edit_production: bool
     can_edit_inventory: bool
+    can_edit_catalog: Optional[bool] = True
     can_manage_sales: Optional[bool] = False
     can_manage_users: Optional[bool] = False
 

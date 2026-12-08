@@ -208,6 +208,16 @@ def notify_slack_inventory_update(insumo_name: str, quantity: float, unit: str, 
     return send_slack_message(msg)
 
 
+def notify_slack_client_access(client_name: str, institution_name: Optional[str], client_type: str):
+    origin_label = institution_name if institution_name else "Cliente Independiente / Particular"
+    msg = (
+        f"👤 *Nuevo Ingreso de Cliente al Catálogo & Visor 3D*\n"
+        f"• *Cliente:* {client_name}\n"
+        f"• *Institución / Tipo:* {origin_label} ({client_type})"
+    )
+    return send_slack_message(msg)
+
+
 def notify_slack_test_ping() -> Tuple[bool, bool, str]:
     """Prueba real de conexión con Slack devolviendo detalle exacto."""
     msg = (

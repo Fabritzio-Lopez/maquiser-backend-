@@ -51,6 +51,18 @@ def ensure_erp_schema_and_seed():
             conn.execute(text("ALTER TABLE orden_produccion ADD COLUMN IF NOT EXISTS kanban_stage VARCHAR(50) DEFAULT 'corte'"))
             conn.execute(text("ALTER TABLE orden_produccion ADD COLUMN IF NOT EXISTS responsible VARCHAR(150) DEFAULT 'Taller Central Maquiser'"))
 
+            conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS client_access_logs (
+                    id SERIAL PRIMARY KEY,
+                    client_name VARCHAR(255) NOT NULL,
+                    institution_name VARCHAR(255),
+                    client_type VARCHAR(50) DEFAULT 'independiente',
+                    email VARCHAR(255),
+                    phone VARCHAR(50),
+                    accessed_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                )
+            """))
+
             # Sembrar órdenes de producción iniciales en Supabase si aún está vacía
             prod_count = conn.execute(text("SELECT COUNT(*) FROM orden_produccion")).scalar() or 0
             if prod_count == 0:
@@ -216,12 +228,137 @@ def login(creds: schemas.LoginRequest):
 @app.get("/api/v1/auth/users", tags=["Autenticación"])
 def get_demo_users():
     """
-    Retorna la lista de los 5 usuarios y sus permisos para acceso rápido en la UI.
+    Retorna la lista de los usuarios y sus permisos para acceso rápido en la UI.
     """
     return [
         {k: v for k, v in u.items() if k != "password"}
         for u in USERS_DATABASE.values()
     ]
+
+
+@app.post("/api/v1/auth/client-login", response_model=schemas.LoginResponse, tags=["Autenticación"])
+def client_login(payload: schemas.ClientLoginRequest, db: Session = Depends(get_db)):
+    """
+    Registra el ingreso de un Cliente (independiente o representante de empresa/institución)
+    en Supabase ('client_access_logs' y opcionalmente 'res_partner') y otorga acceso
+    exclusivo a Catálogo, Visor 3D y Cotizaciones (sin edición de productos).
+    """
+    client_name = (payload.client_name or "").strip()
+    if len(client_name) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Por favor ingresa tu nombre completo para registrar el ingreso."
+        )
+
+    inst_name = (payload.institution_name or "").strip() or None
+    c_type = "institucion" if inst_name else (payload.client_type or "independiente")
+    clean_email = (payload.email or "").strip() or None
+    clean_phone = (payload.phone or "").strip() or None
+
+    try:
+        # Asegurar existencia de tabla incluso antes de reiniciar worker
+        db.execute(text("""
+            CREATE TABLE IF NOT EXISTS client_access_logs (
+                id SERIAL PRIMARY KEY,
+                client_name VARCHAR(255) NOT NULL,
+                institution_name VARCHAR(255),
+                client_type VARCHAR(50) DEFAULT 'independiente',
+                email VARCHAR(255),
+                phone VARCHAR(50),
+                accessed_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            )
+        """))
+
+        row = db.execute(
+            text("""
+                INSERT INTO client_access_logs (client_name, institution_name, client_type, email, phone)
+                VALUES (:cname, :iname, :ctype, :email, :phone)
+                RETURNING id, accessed_at
+            """),
+            {
+                "cname": client_name,
+                "iname": inst_name,
+                "ctype": c_type,
+                "email": clean_email,
+                "phone": clean_phone,
+            }
+        ).fetchone()
+
+        # Si indicó una institución nueva, registrarla también en res_partner si aún no existe
+        if inst_name:
+            existing_partner = (
+                db.query(models.Partner)
+                .filter(models.Partner.name.ilike(inst_name))
+                .first()
+            )
+            if not existing_partner:
+                db.add(models.Partner(
+                    name=inst_name,
+                    email=clean_email,
+                    phone=clean_phone,
+                    es_cliente_uniformes=True,
+                    active=True
+                ))
+
+        db.commit()
+        log_id = int(row[0]) if row else random.randint(100, 999)
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error registrando ingreso de cliente en Supabase: {e}")
+        raise HTTPException(status_code=500, detail=f"Error al registrar ingreso del cliente: {e}")
+
+    slack_service.notify_slack_client_access(client_name, inst_name, c_type)
+
+    return {
+        "access_token": f"token-cliente-{log_id}-2026-auth",
+        "token_type": "bearer",
+        "user": {
+            "id": 1000 + log_id,
+            "username": "cliente",
+            "name": client_name,
+            "email": clean_email or "cliente.visitante@maquiser.bo",
+            "role": "cliente",
+            "role_name": "Cliente Externo" if not inst_name else "Cliente Institucional",
+            "title": inst_name or "Cliente Independiente",
+            "institution": inst_name,
+            "avatar_color": "bg-cyan-600 text-white",
+            "allowed_tabs": ["catalog", "customizer"],
+            "can_edit_production": False,
+            "can_edit_inventory": False,
+            "can_edit_catalog": False,
+            "can_manage_sales": False,
+            "can_manage_users": False,
+        }
+    }
+
+
+@app.get("/api/v1/auth/client-logs", tags=["Autenticación"])
+def list_client_access_logs(db: Session = Depends(get_db)):
+    """
+    Lista los últimos ingresos registrados de clientes (independientes o institucionales) en Supabase.
+    """
+    try:
+        rows = db.execute(text("""
+            SELECT id, client_name, institution_name, client_type, email, phone, accessed_at
+            FROM client_access_logs
+            ORDER BY id DESC
+            LIMIT 50
+        """)).fetchall()
+        return [
+            {
+                "id": r[0],
+                "client_name": r[1],
+                "institution_name": r[2],
+                "client_type": r[3],
+                "email": r[4],
+                "phone": r[5],
+                "accessed_at": r[6].isoformat() if r[6] else None
+            }
+            for r in rows
+        ]
+    except Exception as e:
+        logger.warning(f"Error consultando client_access_logs: {e}")
+        return []
 
 # ==============================================================================
 # 1. PRODUCTOS TEXTILES ('product_template' de Supabase)
