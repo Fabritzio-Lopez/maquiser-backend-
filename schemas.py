@@ -80,11 +80,24 @@ class SaleOrderBase(BaseModel):
     state: Optional[str] = "borrador"
     notes: Optional[str] = None
 
+class SaleOrderItemInput(BaseModel):
+    name: str
+    quantity: int = 1
+    unit_price: float = 0.0
+    color: Optional[str] = None
+    fabric: Optional[str] = None
+    weight: Optional[str] = None
+
 class SaleOrderCreate(BaseModel):
     partner_name: str
     amount_total: float
     notes: Optional[str] = None
     state: Optional[str] = "confirmado"
+    nit_ci: Optional[str] = None
+    contact_name: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    items: Optional[List[SaleOrderItemInput]] = None
 
 class SaleOrderStatusUpdate(BaseModel):
     state: str

@@ -1,8 +1,10 @@
 from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from typing import List
+import json
 import logging
 import random
 
@@ -10,6 +12,7 @@ import models
 import schemas
 import slack_service
 import intelligent_alerts
+import invoice_pdf
 from database import get_db, engine
 
 logger = logging.getLogger("maquiser_erp")
@@ -60,6 +63,25 @@ def ensure_erp_schema_and_seed():
                     email VARCHAR(255),
                     phone VARCHAR(50),
                     accessed_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                )
+            """))
+
+            conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS invoices (
+                    id SERIAL PRIMARY KEY,
+                    sales_order_id INTEGER NOT NULL,
+                    invoice_number VARCHAR(50) NOT NULL,
+                    partner_name VARCHAR(255) NOT NULL,
+                    nit_ci VARCHAR(80),
+                    contact_name VARCHAR(255),
+                    email VARCHAR(255),
+                    phone VARCHAR(50),
+                    items_json TEXT,
+                    notes TEXT,
+                    subtotal FLOAT NOT NULL DEFAULT 0.0,
+                    tax_iva FLOAT NOT NULL DEFAULT 0.0,
+                    total FLOAT NOT NULL DEFAULT 0.0,
+                    issued_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
                 )
             """))
 
@@ -705,30 +727,47 @@ SALE_STATE_TO_UI = {
 @app.get("/api/v1/sales", tags=["Ventas & Cotizaciones"])
 def list_sales(db: Session = Depends(get_db)):
     """
-    Lee directamente desde la tabla 'sales_order' oficial de Supabase.
+    Lee directamente desde la tabla 'sales_order' oficial de Supabase junto a su factura asociada.
     """
     try:
         orders = db.query(models.SalesOrder).order_by(models.SalesOrder.id.desc()).all()
         if orders:
-            partners_dict = {p.id: p.name for p in db.query(models.Partner).all()}
-            return [
-                {
+            partners_dict = {p.id: p for p in db.query(models.Partner).all()}
+            invoices_dict = {inv.sales_order_id: inv for inv in db.query(models.Invoice).all()}
+            result = []
+            for o in orders:
+                p = partners_dict.get(o.partner_id)
+                inv = invoices_dict.get(o.id)
+                items_list = []
+                if inv and inv.items_json:
+                    try:
+                        items_list = json.loads(inv.items_json)
+                    except Exception:
+                        items_list = []
+                result.append({
                     "id": o.id,
                     "name": f"PED-2026-{o.id:03d}",
-                    "partner_name": o.partner_name or partners_dict.get(o.partner_id, "Colegio San Ignacio"),
+                    "invoice_number": inv.invoice_number if inv else f"FAC-2026-{o.id:04d}",
+                    "partner_name": o.partner_name or (p.name if p else "Colegio San Ignacio"),
+                    "nit_ci": (inv.nit_ci if inv else None) or (p.numero_documento if p else None) or "S/N",
+                    "contact_name": (inv.contact_name if inv else None) or o.partner_name,
+                    "email": (inv.email if inv else None) or (p.email if p else None),
+                    "phone": (inv.phone if inv else None) or (p.phone if p else None),
                     "amount_total": float(o.total),
                     "state": SALE_STATE_TO_UI.get(o.state, o.state),
-                    "notes": o.notes or "Pedido registrado en Supabase (sales_order)"
-                }
-                for o in orders
-            ]
+                    "notes": o.notes or "Pedido registrado en Supabase (sales_order)",
+                    "items": items_list,
+                    "date_order": o.date_order.isoformat() if o.date_order else None,
+                    "invoice_pdf_url": f"/api/v1/sales/{o.id}/invoice.pdf",
+                })
+            return result
     except Exception as e:
         logger.warning(f"Error consultando sales_order: {e}")
 
     return [
-        {"id": 1, "name": "PED-2026-001", "partner_name": "Colegio San Ignacio", "amount_total": 21600.0, "state": "en_produccion", "notes": "120 uniformes escolares completos (Drill 65/35)"},
-        {"id": 2, "name": "PED-2026-002", "partner_name": "Constructora Andina", "amount_total": 37500.0, "state": "en_produccion", "notes": "150 overoles de trabajo ignífugos con cintas reflectivas"},
-        {"id": 3, "name": "PED-2026-003", "partner_name": "Colegio San Ignacio", "amount_total": 9750.0, "state": "confirmado", "notes": "150 camisas escolares blancas manga corta"}
+        {"id": 1, "name": "PED-2026-001", "invoice_number": "FAC-2026-0001", "partner_name": "Colegio San Ignacio", "amount_total": 21600.0, "state": "en_produccion", "notes": "120 uniformes escolares completos (Drill 65/35)", "invoice_pdf_url": "/api/v1/sales/1/invoice.pdf"},
+        {"id": 2, "name": "PED-2026-002", "invoice_number": "FAC-2026-0002", "partner_name": "Constructora Andina", "amount_total": 37500.0, "state": "en_produccion", "notes": "150 overoles de trabajo ignífugos con cintas reflectivas", "invoice_pdf_url": "/api/v1/sales/2/invoice.pdf"},
+        {"id": 3, "name": "PED-2026-003", "invoice_number": "FAC-2026-0003", "partner_name": "Colegio San Ignacio", "amount_total": 9750.0, "state": "confirmado", "notes": "150 camisas escolares blancas manga corta", "invoice_pdf_url": "/api/v1/sales/3/invoice.pdf"}
     ]
 
 @app.post("/api/v1/sales", status_code=status.HTTP_201_CREATED, tags=["Ventas & Cotizaciones"])
@@ -748,10 +787,11 @@ def create_sale(order: schemas.SaleOrderCreate, db: Session = Depends(get_db)):
             db.flush()
 
         db_state = SALE_STATE_TO_DB.get((order.state or "confirmado").lower(), "confirmed")
+        total_amount = float(order.amount_total)
         nuevo = models.SalesOrder(
             partner_id=partner.id,
             partner_name=order.partner_name,
-            total=float(order.amount_total),
+            total=total_amount,
             state=db_state,
             notes=order.notes or "Pedido institucional registrado desde ERP Web"
         )
@@ -759,20 +799,61 @@ def create_sale(order: schemas.SaleOrderCreate, db: Session = Depends(get_db)):
         db.commit()
         db.refresh(nuevo)
 
+        # Generar y persistir registro oficial de Factura vinculado a la cotización/venta
+        invoice_num = f"FAC-2026-{nuevo.id:04d}"
+        items_payload = [
+            {
+                "name": it.name,
+                "quantity": it.quantity,
+                "unit_price": float(it.unit_price),
+                "subtotal": round(it.quantity * float(it.unit_price), 2),
+                "color": it.color,
+                "fabric": it.fabric,
+                "weight": it.weight,
+            }
+            for it in (order.items or [])
+        ]
+        nit_val = (order.nit_ci or "").strip() or (partner.numero_documento if partner else None) or "S/N"
+        inv = models.Invoice(
+            sales_order_id=nuevo.id,
+            invoice_number=invoice_num,
+            partner_name=nuevo.partner_name or order.partner_name,
+            nit_ci=nit_val,
+            contact_name=(order.contact_name or "").strip() or nuevo.partner_name,
+            email=(order.email or "").strip() or (partner.email if partner else None),
+            phone=(order.phone or "").strip() or (partner.phone if partner else None),
+            items_json=json.dumps(items_payload, ensure_ascii=False) if items_payload else None,
+            notes=nuevo.notes,
+            subtotal=total_amount,
+            tax_iva=round(total_amount * 0.13, 2),
+            total=total_amount,
+        )
+        db.add(inv)
+        db.commit()
+        db.refresh(inv)
+
         ui_state = SALE_STATE_TO_UI.get(nuevo.state, nuevo.state)
         slack_service.notify_slack_new_sale(
             partner_name=nuevo.partner_name or order.partner_name,
             amount_total=float(nuevo.total),
             state=ui_state,
-            items_summary=nuevo.notes or "Uniforme escolar / Prenda textil"
+            items_summary=f"{nuevo.notes or 'Uniforme escolar / Prenda textil'} | Factura: {invoice_num}"
         )
         return {
             "id": nuevo.id,
             "name": f"PED-2026-{nuevo.id:03d}",
+            "invoice_number": invoice_num,
+            "invoice_pdf_url": f"/api/v1/sales/{nuevo.id}/invoice.pdf",
             "partner_name": nuevo.partner_name,
+            "nit_ci": inv.nit_ci,
+            "contact_name": inv.contact_name,
+            "email": inv.email,
+            "phone": inv.phone,
             "amount_total": float(nuevo.total),
             "state": ui_state,
-            "notes": nuevo.notes
+            "notes": nuevo.notes,
+            "items": items_payload,
+            "issued_at": inv.issued_at.isoformat() if inv.issued_at else None,
         }
     except Exception as e:
         db.rollback()
@@ -794,6 +875,97 @@ def update_sale_status(order_id: int, status_update: schemas.SaleOrderStatusUpda
         db.rollback()
         logger.error(f"Error actualizando venta en Supabase: {e}")
         raise HTTPException(status_code=500, detail=f"Error al actualizar estado de venta: {e}")
+
+
+@app.get("/api/v1/sales/{order_id}/invoice.pdf", tags=["Ventas & Cotizaciones"])
+def download_sale_invoice_pdf(order_id: int, inline: bool = False, db: Session = Depends(get_db)):
+    """
+    Genera y descarga la Factura PDF oficial de una cotización o pedido guardado en Supabase.
+    """
+    order = db.query(models.SalesOrder).filter(models.SalesOrder.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail=f"Cotización o pedido {order_id} no encontrado.")
+
+    inv = db.query(models.Invoice).filter(models.Invoice.sales_order_id == order_id).first()
+    partner = db.query(models.Partner).filter(models.Partner.id == order.partner_id).first()
+
+    if not inv:
+        inv = models.Invoice(
+            sales_order_id=order.id,
+            invoice_number=f"FAC-2026-{order.id:04d}",
+            partner_name=order.partner_name or (partner.name if partner else "Cliente Particular"),
+            nit_ci=(partner.numero_documento if partner else None) or "S/N",
+            contact_name=order.partner_name or (partner.name if partner else "Cliente"),
+            email=partner.email if partner else None,
+            phone=partner.phone if partner else None,
+            notes=order.notes,
+            subtotal=float(order.total),
+            tax_iva=round(float(order.total) * 0.13, 2),
+            total=float(order.total),
+        )
+        try:
+            db.add(inv)
+            db.commit()
+            db.refresh(inv)
+        except Exception:
+            db.rollback()
+
+    items_list = []
+    if inv and inv.items_json:
+        try:
+            items_list = json.loads(inv.items_json)
+        except Exception:
+            items_list = []
+
+    ui_state = SALE_STATE_TO_UI.get(order.state, order.state)
+    invoice_num = inv.invoice_number if inv else f"FAC-2026-{order.id:04d}"
+    pdf_bytes = invoice_pdf.generate_invoice_pdf({
+        "invoice_number": invoice_num,
+        "order_code": f"PED-2026-{order.id:03d}",
+        "partner_name": inv.partner_name if inv else (order.partner_name or "Cliente Particular"),
+        "nit_ci": (inv.nit_ci if inv else None) or "S/N",
+        "contact_name": (inv.contact_name if inv else None) or order.partner_name,
+        "email": (inv.email if inv else None) or "No especificado",
+        "phone": (inv.phone if inv else None) or "No especificado",
+        "state": ui_state,
+        "issued_at": (inv.issued_at if inv else None) or order.date_order or order.created_at,
+        "items": items_list,
+        "notes": order.notes or "",
+        "total": float(order.total),
+    })
+
+    disposition = "inline" if inline else "attachment"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'{disposition}; filename="Factura_Maquiser_{invoice_num}.pdf"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.get("/api/v1/invoices", tags=["Ventas & Cotizaciones"])
+def list_invoices(db: Session = Depends(get_db)):
+    try:
+        rows = db.query(models.Invoice).order_by(models.Invoice.id.desc()).all()
+        return [
+            {
+                "id": r.id,
+                "sales_order_id": r.sales_order_id,
+                "invoice_number": r.invoice_number,
+                "partner_name": r.partner_name,
+                "nit_ci": r.nit_ci,
+                "total": float(r.total),
+                "tax_iva": float(r.tax_iva),
+                "issued_at": r.issued_at.isoformat() if r.issued_at else None,
+                "invoice_pdf_url": f"/api/v1/sales/{r.sales_order_id}/invoice.pdf",
+            }
+            for r in rows
+        ]
+    except Exception as e:
+        logger.warning(f"Error listando facturas: {e}")
+        return []
 
 
 # ==============================================================================

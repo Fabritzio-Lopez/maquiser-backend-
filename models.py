@@ -110,3 +110,25 @@ class OrdenProduccion(Base):
     kanban_stage = Column(String(50), nullable=True, default="corte") # 'corte', 'confeccion', 'bordado', 'control_calidad', 'terminado'
     responsible = Column(String(150), nullable=True, default="Taller Central Maquiser")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+# ==============================================================================
+# 6. TABLA: invoices (Facturas generadas al completar cotizaciones/ventas)
+# ==============================================================================
+class Invoice(Base):
+    __tablename__ = "invoices"
+
+    id = Column(Integer, primary_key=True, index=True)
+    sales_order_id = Column(Integer, nullable=False, index=True)
+    invoice_number = Column(String(50), nullable=False)
+    partner_name = Column(String(255), nullable=False)
+    nit_ci = Column(String(80), nullable=True)
+    contact_name = Column(String(255), nullable=True)
+    email = Column(String(255), nullable=True)
+    phone = Column(String(50), nullable=True)
+    items_json = Column(Text, nullable=True)
+    notes = Column(Text, nullable=True)
+    subtotal = Column(Float, nullable=False, default=0.0)
+    tax_iva = Column(Float, nullable=False, default=0.0)
+    total = Column(Float, nullable=False, default=0.0)
+    issued_at = Column(DateTime(timezone=True), server_default=func.now())
